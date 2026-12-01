@@ -147,8 +147,14 @@ The bot user ID comes from `https://api.github.com/users/your-app%5Bbot%5D`.
 
 ## Release
 
-Push a tag such as `v0.1.0`. The release workflow runs the tests, builds the four archives,
-writes `SHA256SUMS`, attests the archives, and publishes the GitHub release.
+Releases come from [Release Please](https://github.com/googleapis/release-please) and need
+[Conventional Commits](https://www.conventionalcommits.org) on `main`:
+
+1. Every push to `main` opens or updates a release PR with the next version and changelog.
+2. Merging the release PR creates the `v*` tag and a draft release.
+3. The publish job waits for a maintainer to approve the `release-approval` environment. It then
+   runs the tests, builds the four archives, writes `SHA256SUMS`, attests the archives, uploads them
+   to the draft, and publishes it. A published release cannot change its assets.
 
 ## License
 

@@ -2,22 +2,58 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
 
 permissions: {}
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
-  release:
+  release-please:
     runs-on: ubuntu-latest
+    # Holds the luxass-release app's credentials. luxass/infra manages it; only main may use it.
+    environment: release
+    outputs:
+      release-created: ${{ steps.release-please.outputs.release_created }}
+      tag-name: ${{ steps.release-please.outputs.tag_name }}
+    steps:
+      # The release PR comes from the app instead of GITHUB_TOKEN, so CI runs on it.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app-token
+        with:
+          client-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # Opens or updates the release PR. Merging it creates the v* tag and a draft release.
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        id: release-please
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  publish:
+    needs: release-please
+    if: needs.release-please.outputs.release-created == 'true'
+    runs-on: ubuntu-latest
+    # Waits for luxass to approve before it builds anything.
+    environment: release-approval
     permissions:
-      # Create the GitHub release and upload its assets.
+      # Upload assets to the draft release and publish it.
       contents: write
       # Sign build provenance for each archive.
       id-token: write
       attestations: write
+    env:
+      RELEASE_TAG: ${{ needs.release-please.outputs.tag-name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.release-please.outputs.tag-name }}
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -36,10 +72,10 @@ jobs:
             arch="${target#*/}"
             stage="$(mktemp -d)"
             CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
-              -ldflags "-s -w -X main.version=${GITHUB_REF_NAME}" \
+              -ldflags "-s -w -X main.version=${RELEASE_TAG}" \
               -o "$stage/git-credential-github-app" .
             cp LICENSE README.md "$stage/"
-            tar -czf "dist/git-credential-github-app_${GITHUB_REF_NAME}_${os}_${arch}.tar.gz" -C "$stage" .
+            tar -czf "dist/git-credential-github-app_${RELEASE_TAG}_${os}_${arch}.tar.gz" -C "$stage" .
           done
           (cd dist && sha256sum ./*.tar.gz > SHA256SUMS)
 
@@ -47,7 +83,10 @@ jobs:
         with:
           subject-path: dist/*.tar.gz
 
+      # Immutable releases lock a release's assets once it is published, so upload them to the draft first.
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS --verify-tag --generate-notes
+        run: |
+          gh release upload "$RELEASE_TAG" dist/*.tar.gz dist/SHA256SUMS
+          gh release edit "$RELEASE_TAG" --draft=false
