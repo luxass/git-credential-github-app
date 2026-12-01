@@ -1,7 +1,7 @@
-package main
+// Package tokenexec runs commands with a freshly supplied GitHub token.
+package tokenexec
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -18,9 +18,9 @@ const maxExecDepth = 8
 // then sets GH_TOKEN, so no older or broader token leaks into the command.
 var tokenEnvironmentNames = []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
 
-// runCommandWithInstallationToken mints a token for --repo or --owner and runs the command
-// with it in GH_TOKEN. It returns the command's exit code where the process is not replaced.
-func runCommandWithInstallationToken(ctx context.Context, config helperConfig, command []string) (int, error) {
+// Run checks for recursive invocations before calling fetchToken. It runs command
+// with the token in GH_TOKEN and returns the exit code on platforms without process replacement.
+func Run(command []string, fetchToken func() (string, error)) (int, error) {
 	if len(command) == 0 {
 		return 0, errors.New("exec needs a command after --, such as: exec --owner luxass -- /usr/bin/gh pr list")
 	}
@@ -28,11 +28,7 @@ func runCommandWithInstallationToken(ctx context.Context, config helperConfig, c
 	if depth >= maxExecDepth {
 		return 0, fmt.Errorf("exec is nested %d deep; the command probably calls this wrapper again. Pass an absolute path such as /usr/bin/gh", depth)
 	}
-	scope, err := tokenScopeForTokenAction(config)
-	if err != nil {
-		return 0, err
-	}
-	token, err := installationTokenForScope(ctx, config, scope)
+	token, err := fetchToken()
 	if err != nil {
 		return 0, err
 	}
@@ -41,7 +37,7 @@ func runCommandWithInstallationToken(ctx context.Context, config helperConfig, c
 
 // commandEnvironmentWithToken copies the environment without any token variables, then adds
 // GH_TOKEN and the exec depth.
-func commandEnvironmentWithToken(environment []string, token installationToken, depth int) []string {
+func commandEnvironmentWithToken(environment []string, token string, depth int) []string {
 	result := make([]string, 0, len(environment)+2)
 	for _, entry := range environment {
 		name, _, _ := strings.Cut(entry, "=")
@@ -50,7 +46,7 @@ func commandEnvironmentWithToken(environment []string, token installationToken, 
 		}
 		result = append(result, entry)
 	}
-	return append(result, "GH_TOKEN="+token.Value, execDepthEnv+"="+strconv.Itoa(depth))
+	return append(result, "GH_TOKEN="+token, execDepthEnv+"="+strconv.Itoa(depth))
 }
 
 func containsString(values []string, value string) bool {

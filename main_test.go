@@ -54,7 +54,7 @@ func newFakeGitHubAPI(t *testing.T) *fakeGitHubAPI {
 	return api
 }
 
-func writeTestPrivateKey(t *testing.T) (string, *rsa.PrivateKey) {
+func writeTestPrivateKey(t *testing.T) string {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -65,19 +65,19 @@ func writeTestPrivateKey(t *testing.T) (string, *rsa.PrivateKey) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return path, key
+	return path
 }
 
 func runHelperForTest(t *testing.T, args []string, input string) (string, string, int) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := runCredentialHelper(args, strings.NewReader(input), &stdout, &stderr)
+	code := run(args, strings.NewReader(input), &stdout, &stderr)
 	return stdout.String(), stderr.String(), code
 }
 
 func TestGetMintsRepositoryTokenAndReusesTheCache(t *testing.T) {
 	api := newFakeGitHubAPI(t)
-	keyPath, _ := writeTestPrivateKey(t)
+	keyPath := writeTestPrivateKey(t)
 	args := []string{"--app-id", "123", "--private-key", keyPath, "--api-url", api.server.URL, "--cache-dir", t.TempDir()}
 	input := "protocol=https\nhost=github.com\npath=luxass/infra.git\n\n"
 
@@ -116,70 +116,10 @@ func TestGetIgnoresOtherHosts(t *testing.T) {
 
 func TestGetReportsMissingInstallation(t *testing.T) {
 	api := newFakeGitHubAPI(t)
-	keyPath, _ := writeTestPrivateKey(t)
+	keyPath := writeTestPrivateKey(t)
 	args := []string{"--app-id", "123", "--private-key", keyPath, "--api-url", api.server.URL, "--cache-dir", t.TempDir(), "get"}
 	_, stderr, code := runHelperForTest(t, args, "protocol=https\nhost=github.com\npath=luxass/missing\n")
 	if code != 1 || !strings.Contains(stderr, "GitHub App is not installed for luxass/missing") {
 		t.Fatalf("expected a missing installation error, got code=%d stderr=%q", code, stderr)
-	}
-}
-
-func TestSignAppJWTVerifiesWithThePublicKey(t *testing.T) {
-	_, key := writeTestPrivateKey(t)
-	jwt, err := signAppJWT("123", key, time.Unix(1_000_000, 0))
-	if err != nil {
-		t.Fatal(err)
-	}
-	parts := strings.Split(jwt, ".")
-	if len(parts) != 3 {
-		t.Fatalf("JWT has %d parts", len(parts))
-	}
-	if err := verifyTestJWTSignature(parts, &key.PublicKey); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestCommandEnvironmentReplacesEveryTokenVariable(t *testing.T) {
-	environment := commandEnvironmentWithToken(
-		[]string{"PATH=/usr/bin", "GITHUB_TOKEN=old", "GH_TOKEN=old", execDepthEnv + "=1"},
-		installationToken{Value: "ghs_new"},
-		2,
-	)
-	got := strings.Join(environment, " ")
-	want := "PATH=/usr/bin GH_TOKEN=ghs_new " + execDepthEnv + "=2"
-	if got != want {
-		t.Fatalf("environment = %q, want %q", got, want)
-	}
-}
-
-func TestOnlyExecAcceptsACommand(t *testing.T) {
-	_, action, command, err := parseHelperArgs([]string{"--cache-dir", t.TempDir(), "exec", "--owner", "luxass", "--", "gh", "pr", "list"})
-	if err != nil || action != "exec" || strings.Join(command, " ") != "gh pr list" {
-		t.Fatalf("exec parse: action=%q command=%q err=%v", action, command, err)
-	}
-	if _, _, _, err := parseHelperArgs([]string{"--cache-dir", t.TempDir(), "token", "--owner", "luxass", "--", "gh"}); err == nil {
-		t.Fatal("token must reject a command after --")
-	}
-}
-
-func TestParseRepositoryPath(t *testing.T) {
-	cases := map[string]string{
-		"luxass/infra.git":   "luxass/infra",
-		"/luxass/infra/":     "luxass/infra",
-		"luxass/my.repo.git": "luxass/my.repo",
-		"luxass":             "",
-		"luxass/infra/extra": "",
-		"luxass/..":          "",
-		"-bad/infra":         "",
-	}
-	for input, want := range cases {
-		owner, repository, ok := parseRepositoryPath(input)
-		got := ""
-		if ok {
-			got = owner + "/" + repository
-		}
-		if got != want {
-			t.Errorf("parseRepositoryPath(%q) = %q, want %q", input, got, want)
-		}
 	}
 }

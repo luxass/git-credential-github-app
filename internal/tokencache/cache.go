@@ -1,4 +1,5 @@
-package main
+// Package tokencache stores GitHub App installation tokens in private files.
+package tokencache
 
 import (
 	"crypto/sha256"
@@ -9,54 +10,50 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
+
+	"github.com/luxass/git-credential-github-app/internal/githubapp"
 )
 
 // installationTokenRefreshMargin is how long before expiry a cached token counts as stale,
 // so a long push never starts with a token that runs out midway.
 const installationTokenRefreshMargin = 5 * time.Minute
 
-// installationTokenCache keeps one private file per token scope, so parallel Git commands
-// reuse a token instead of each minting their own.
-type installationTokenCache struct {
+// Cache keeps one private file per key, so parallel Git commands can reuse tokens.
+type Cache struct {
 	dir string
 }
 
-func newInstallationTokenCache(dir string) installationTokenCache {
-	return installationTokenCache{dir: dir}
+// New uses dir for cached tokens. Save creates the directory if needed.
+func New(dir string) Cache {
+	return Cache{dir: dir}
 }
 
-// installationTokenCacheKey identifies a token by everything that changes what it grants.
-func installationTokenCacheKey(config helperConfig, scope tokenScope) string {
-	return strings.Join([]string{config.apiURL, config.appID, scope.String(), config.permissions.String()}, "\n")
-}
-
-func (cache installationTokenCache) pathFor(key string) string {
+func (cache Cache) pathFor(key string) string {
 	digest := sha256.Sum256([]byte(key))
 	return filepath.Join(cache.dir, hex.EncodeToString(digest[:])+".json")
 }
 
-// load returns the cached token for the key when it is still fresh at now.
+// Load returns a token only if it expires more than five minutes after now.
 // A missing, unreadable, or stale entry is a cache miss, never an error.
-func (cache installationTokenCache) load(key string, now time.Time) (installationToken, bool) {
+func (cache Cache) Load(key string, now time.Time) (githubapp.InstallationToken, bool) {
 	data, err := os.ReadFile(cache.pathFor(key))
 	if err != nil {
-		return installationToken{}, false
+		return githubapp.InstallationToken{}, false
 	}
-	var token installationToken
+	var token githubapp.InstallationToken
 	if err := json.Unmarshal(data, &token); err != nil || token.Value == "" {
-		return installationToken{}, false
+		return githubapp.InstallationToken{}, false
 	}
 	if !token.ExpiresAt.After(now.Add(installationTokenRefreshMargin)) {
-		return installationToken{}, false
+		return githubapp.InstallationToken{}, false
 	}
 	return token, true
 }
 
-// save writes the token to a mode 0600 file in a mode 0700 directory. The file is replaced
+// Save writes the token to a mode 0600 file in a mode 0700 directory. The file is replaced
 // in one rename, so a parallel reader never sees half a token.
-func (cache installationTokenCache) save(key string, token installationToken) error {
+func (cache Cache) Save(key string, token githubapp.InstallationToken) error {
 	if err := os.MkdirAll(cache.dir, 0o700); err != nil {
 		return fmt.Errorf("token cache directory could not be created: %w", err)
 	}
@@ -85,8 +82,8 @@ func (cache installationTokenCache) save(key string, token installationToken) er
 	return nil
 }
 
-// remove forgets the token for the key. A missing entry is not an error.
-func (cache installationTokenCache) remove(key string) error {
+// Remove forgets the token for the key. A missing entry is not an error.
+func (cache Cache) Remove(key string) error {
 	err := os.Remove(cache.pathFor(key))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("token cache entry could not be removed: %w", err)

@@ -1,5 +1,3 @@
-// Command git-credential-github-app is a Git credential helper that answers with
-// short-lived GitHub App installation tokens, scoped to the repository Git asks about.
 package main
 
 import (
@@ -9,16 +7,17 @@ import (
 	"io"
 	"os"
 	"time"
+
+	"github.com/luxass/git-credential-github-app/internal/config"
+	"github.com/luxass/git-credential-github-app/internal/installation"
+	"github.com/luxass/git-credential-github-app/internal/tokenexec"
 )
 
-// helperName prefixes every message this helper prints, so a line copied from a log leads here.
 const helperName = "git-credential-github-app"
+const requestTimeout = 60 * time.Second
 
 // version is set at release time with -ldflags "-X main.version=...".
 var version = "dev"
-
-// requestTimeout bounds every run, so Git never hangs on a slow GitHub API.
-const requestTimeout = 60 * time.Second
 
 const helperUsage = `Usage: git-credential-github-app [options] <action> [options]
 
@@ -49,18 +48,16 @@ Git setup:
 `
 
 func main() {
-	os.Exit(runCredentialHelper(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-// runCredentialHelper runs one action and returns the process exit code.
-// Errors go to stderr with the helper's name; stdout carries only the Git protocol or a token.
-func runCredentialHelper(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	config, action, command, err := parseHelperArgs(args)
-	if errors.Is(err, errHelpRequested) {
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	invocation, err := config.Parse(helperName, args)
+	switch {
+	case errors.Is(err, config.ErrHelpRequested):
 		fmt.Fprint(stdout, helperUsage)
 		return 0
-	}
-	if err != nil {
+	case err != nil:
 		fmt.Fprintf(stderr, "%s: %v\nRun '%s help' for usage.\n", helperName, err, helperName)
 		return 2
 	}
@@ -68,26 +65,39 @@ func runCredentialHelper(args []string, stdin io.Reader, stdout, stderr io.Write
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
 
-	switch action {
-	case "get":
-		err = answerCredentialGet(ctx, config, stdin, stdout, stderr)
+	settings := invocation.Settings
+	tokens := installation.New(settings, helperName+"/"+version)
+	fetchExplicitToken := func() (string, error) {
+		scope, err := settings.TokenScope()
+		if err != nil {
+			return "", err
+		}
+		token, err := tokens.Get(ctx, scope)
+		return token.Value, err
+	}
+
+	switch invocation.Action {
+	case "get", "erase":
+		err = handleGitCredential(ctx, invocation.Action, settings, tokens, stdin, stdout, stderr)
 	case "store":
 		// Git hands back the credential it just used. The token is already cached.
 		_, err = io.Copy(io.Discard, stdin)
-	case "erase":
-		err = answerCredentialErase(config, stdin)
 	case "token":
-		err = printInstallationToken(ctx, config, stdout)
+		var token string
+		token, err = fetchExplicitToken()
+		if err == nil {
+			_, err = fmt.Fprintln(stdout, token)
+		}
 	case "exec":
 		var exitCode int
-		exitCode, err = runCommandWithInstallationToken(ctx, config, command)
+		exitCode, err = tokenexec.Run(invocation.Command, fetchExplicitToken)
 		if err == nil {
 			return exitCode
 		}
 	case "version":
 		fmt.Fprintln(stdout, version)
 	default:
-		fmt.Fprintf(stderr, "%s: unknown action %q\nRun '%s help' for usage.\n", helperName, action, helperName)
+		fmt.Fprintf(stderr, "%s: unknown action %q\nRun '%s help' for usage.\n", helperName, invocation.Action, helperName)
 		return 2
 	}
 	if err != nil {
@@ -95,85 +105,4 @@ func runCredentialHelper(args []string, stdin io.Reader, stdout, stderr io.Write
 		return 1
 	}
 	return 0
-}
-
-// answerCredentialGet reads Git's request and, for the configured host, writes a token for its repository.
-// Requests for other hosts get no answer, so Git falls through to its other helpers.
-func answerCredentialGet(ctx context.Context, config helperConfig, stdin io.Reader, stdout, stderr io.Writer) error {
-	request, err := readCredentialRequest(stdin)
-	if err != nil {
-		return err
-	}
-	if !request.matchesHost(config.host) {
-		return nil
-	}
-	scope, ok := tokenScopeForCredentialRequest(request, config)
-	if !ok {
-		fmt.Fprintf(stderr, "%s: Git sent no repository path; set credential.useHttpPath=true or pass --owner\n", helperName)
-		return nil
-	}
-	token, err := installationTokenForScope(ctx, config, scope)
-	if err != nil {
-		return err
-	}
-	return writeCredentialResponse(stdout, token)
-}
-
-// answerCredentialErase drops the cached token Git rejected, so the next get mints a fresh one.
-func answerCredentialErase(config helperConfig, stdin io.Reader) error {
-	request, err := readCredentialRequest(stdin)
-	if err != nil {
-		return err
-	}
-	if !request.matchesHost(config.host) {
-		return nil
-	}
-	scope, ok := tokenScopeForCredentialRequest(request, config)
-	if !ok {
-		return nil
-	}
-	return newInstallationTokenCache(config.cacheDir).remove(installationTokenCacheKey(config, scope))
-}
-
-// printInstallationToken prints a bare token for --repo or --owner, for tools that read GH_TOKEN.
-func printInstallationToken(ctx context.Context, config helperConfig, stdout io.Writer) error {
-	scope, err := tokenScopeForTokenAction(config)
-	if err != nil {
-		return err
-	}
-	token, err := installationTokenForScope(ctx, config, scope)
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintln(stdout, token.Value)
-	return err
-}
-
-// installationTokenForScope returns a cached token that is still fresh, or mints and caches a new one.
-func installationTokenForScope(ctx context.Context, config helperConfig, scope tokenScope) (installationToken, error) {
-	if err := config.requireAppCredentials(); err != nil {
-		return installationToken{}, err
-	}
-	cache := newInstallationTokenCache(config.cacheDir)
-	cacheKey := installationTokenCacheKey(config, scope)
-	if token, ok := cache.load(cacheKey, time.Now()); ok {
-		return token, nil
-	}
-
-	client, err := newGitHubAppClient(config, time.Now())
-	if err != nil {
-		return installationToken{}, err
-	}
-	installationID, err := client.findInstallationID(ctx, scope)
-	if err != nil {
-		return installationToken{}, err
-	}
-	token, err := client.createInstallationToken(ctx, installationID, scope, config.permissions)
-	if err != nil {
-		return installationToken{}, err
-	}
-	if err := cache.save(cacheKey, token); err != nil {
-		return installationToken{}, err
-	}
-	return token, nil
 }

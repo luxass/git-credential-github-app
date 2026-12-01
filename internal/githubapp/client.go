@@ -1,4 +1,5 @@
-package main
+// Package githubapp authenticates GitHub Apps and requests installation tokens.
+package githubapp
 
 import (
 	"bytes"
@@ -20,17 +21,18 @@ import (
 	"time"
 )
 
-// installationToken is a GitHub App installation token and when GitHub expires it.
-type installationToken struct {
+// InstallationToken pairs a GitHub App installation token with its expiry.
+type InstallationToken struct {
 	Value     string    `json:"token"`
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// githubAppClient calls the GitHub API as the app, authenticated with a short-lived JWT.
-type githubAppClient struct {
-	apiURL string
-	jwt    string
-	http   *http.Client
+// Client calls the GitHub API as the app, authenticated with a short-lived JWT.
+type Client struct {
+	apiURL    string
+	jwt       string
+	userAgent string
+	http      *http.Client
 }
 
 // githubAPIError is a GitHub API response outside 2xx. It never includes request bodies or tokens.
@@ -52,20 +54,21 @@ func (err githubAPIError) Error() string {
 // maxGitHubResponseBytes bounds what the client reads from one API response.
 const maxGitHubResponseBytes = 1 << 20
 
-// newGitHubAppClient loads the app's private key and signs the JWT for this run.
-func newGitHubAppClient(config helperConfig, now time.Time) (githubAppClient, error) {
-	key, err := loadAppPrivateKey(config.privateKeyPath)
+// NewClient loads the app's PEM private key and signs a JWT for requests to apiURL.
+func NewClient(apiURL, appID, privateKeyPath, userAgent string, now time.Time) (Client, error) {
+	key, err := loadAppPrivateKey(privateKeyPath)
 	if err != nil {
-		return githubAppClient{}, err
+		return Client{}, err
 	}
-	jwt, err := signAppJWT(config.appID, key, now)
+	jwt, err := signAppJWT(appID, key, now)
 	if err != nil {
-		return githubAppClient{}, err
+		return Client{}, err
 	}
-	return githubAppClient{
-		apiURL: config.apiURL,
-		jwt:    jwt,
-		http:   &http.Client{Timeout: 30 * time.Second},
+	return Client{
+		apiURL:    apiURL,
+		jwt:       jwt,
+		userAgent: userAgent,
+		http:      &http.Client{Timeout: 30 * time.Second},
 	}, nil
 }
 
@@ -114,21 +117,21 @@ func signAppJWT(appID string, key *rsa.PrivateKey, now time.Time) (string, error
 	return unsigned + "." + base64.RawURLEncoding.EncodeToString(signature), nil
 }
 
-// findInstallationID returns the app's installation that covers the scope.
+// FindInstallationID returns the installation that covers the scope.
 // An owner scope tries the user endpoint, then the organization endpoint.
-func (client githubAppClient) findInstallationID(ctx context.Context, scope tokenScope) (int64, error) {
+func (client Client) FindInstallationID(ctx context.Context, scope Scope) (int64, error) {
 	var installation struct {
 		ID int64 `json:"id"`
 	}
 	var err error
-	if scope.repository != "" {
-		path := "/repos/" + url.PathEscape(scope.owner) + "/" + url.PathEscape(scope.repository) + "/installation"
+	if scope.Repository != "" {
+		path := "/repos/" + url.PathEscape(scope.Owner) + "/" + url.PathEscape(scope.Repository) + "/installation"
 		err = client.callGitHubAPI(ctx, http.MethodGet, path, nil, &installation)
 	} else {
-		err = client.callGitHubAPI(ctx, http.MethodGet, "/users/"+url.PathEscape(scope.owner)+"/installation", nil, &installation)
+		err = client.callGitHubAPI(ctx, http.MethodGet, "/users/"+url.PathEscape(scope.Owner)+"/installation", nil, &installation)
 		var apiErr githubAPIError
 		if errors.As(err, &apiErr) && apiErr.status == http.StatusNotFound {
-			err = client.callGitHubAPI(ctx, http.MethodGet, "/orgs/"+url.PathEscape(scope.owner)+"/installation", nil, &installation)
+			err = client.callGitHubAPI(ctx, http.MethodGet, "/orgs/"+url.PathEscape(scope.Owner)+"/installation", nil, &installation)
 		}
 	}
 	var apiErr githubAPIError
@@ -144,29 +147,28 @@ func (client githubAppClient) findInstallationID(ctx context.Context, scope toke
 	return installation.ID, nil
 }
 
-// createInstallationToken mints a token for the installation, limited to the scope's
-// repository and to the requested permissions when there are any.
-func (client githubAppClient) createInstallationToken(ctx context.Context, installationID int64, scope tokenScope, permissions tokenPermissions) (installationToken, error) {
+// CreateInstallationToken limits the token to the requested repository and permissions, if set.
+func (client Client) CreateInstallationToken(ctx context.Context, installationID int64, scope Scope, permissions map[string]string) (InstallationToken, error) {
 	body := map[string]any{}
-	if scope.repository != "" {
-		body["repositories"] = []string{scope.repository}
+	if scope.Repository != "" {
+		body["repositories"] = []string{scope.Repository}
 	}
 	if len(permissions) > 0 {
 		body["permissions"] = permissions
 	}
-	var token installationToken
+	var token InstallationToken
 	path := fmt.Sprintf("/app/installations/%d/access_tokens", installationID)
 	if err := client.callGitHubAPI(ctx, http.MethodPost, path, body, &token); err != nil {
-		return installationToken{}, err
+		return InstallationToken{}, err
 	}
 	if token.Value == "" || token.ExpiresAt.IsZero() {
-		return installationToken{}, errors.New("GitHub API returned an installation token without a value or expiry")
+		return InstallationToken{}, errors.New("GitHub API returned an installation token without a value or expiry")
 	}
 	return token, nil
 }
 
 // callGitHubAPI sends one request as the app and decodes a 2xx JSON response into out.
-func (client githubAppClient) callGitHubAPI(ctx context.Context, method, path string, body any, out any) error {
+func (client Client) callGitHubAPI(ctx context.Context, method, path string, body any, out any) error {
 	var requestBody io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -182,7 +184,7 @@ func (client githubAppClient) callGitHubAPI(ctx context.Context, method, path st
 	request.Header.Set("Authorization", "Bearer "+client.jwt)
 	request.Header.Set("Accept", "application/vnd.github+json")
 	request.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	request.Header.Set("User-Agent", helperName+"/"+version)
+	request.Header.Set("User-Agent", client.userAgent)
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
