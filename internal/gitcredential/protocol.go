@@ -16,6 +16,8 @@ type Request struct {
 	host     string
 	// Path is the repository path. Git sends it only when credential.useHttpPath is true.
 	Path string
+	// HasPath reports whether Git supplied a path field, even if it was empty.
+	HasPath bool
 }
 
 // maxCredentialRequestBytes bounds what the helper reads from Git.
@@ -41,6 +43,7 @@ func ReadRequest(input io.Reader) (Request, error) {
 			request.host = strings.ToLower(value)
 		case "path":
 			request.Path = value
+			request.HasPath = true
 		}
 	}
 	if err := scanner.Err(); err != nil {

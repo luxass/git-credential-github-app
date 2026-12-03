@@ -5,7 +5,8 @@ credentials for GitHub, it mints a short-lived installation token, scoped to the
 one repository Git is talking to.
 
 No personal access token, no SSH key, no bot account. The machine holds the app's
-private key; tokens expire after an hour and are cached until shortly before then.
+private key. Tokens expire after an hour. If the cache is available, the helper
+reuses them until shortly before they expire.
 
 ## How it works
 
@@ -34,33 +35,49 @@ The binary must be named `git-credential-github-app`, so Git finds it as the hel
 
 ## Set up
 
-1. Create a GitHub App with the permissions your tools need, for example
-   Contents: write and Pull requests: write. Install it on the repositories it may use.
+1. Create a GitHub App with the permissions your job needs. For the check below,
+   give it Contents: read and install it on one private test repository.
 2. Save the app's private key on the machine with mode `0600`.
-3. Configure Git:
+3. For a dedicated automation user, add this to that user's Git configuration:
 
 ```ini
 [credential "https://github.com"]
+	helper =
 	helper = github-app --app-id 123456 --private-key ~/.config/github-app/key.pem
 	useHttpPath = true
 ```
 
-`useHttpPath` makes Git send the repository path, which the helper needs to scope the
-token. Without it, the helper answers only when `--owner` is set, with a token for
-every repository the owner's installation reaches.
+The empty `helper =` clears helpers Git read before this entry. Without that reset,
+an earlier helper can supply a different credential. Git can also send the App
+token to other configured helpers for storage after a successful operation.
+On a shared user account, do not add this block to your global configuration.
+Use the per-command configuration below for the automation job instead. It leaves
+your regular helpers unchanged.
 
-Remotes must use HTTPS. An `url."git@github.com:".insteadOf` rule bypasses the helper.
+`useHttpPath` makes Git send the repository path so the helper can request a token
+for that repository. If Git sends no path and you set `--owner`, the helper requests
+a token for every repository the installation reaches. The helper declines an
+invalid path even if you set `--owner`.
+
+Remotes must use HTTPS. If an `url."git@github.com:".insteadOf` rule rewrites the URL,
+Git bypasses the helper.
 
 ## Check the setup
 
-Ask Git for credentials the way a push would, without pushing:
+Replace the App ID, key path, and URL with your own values. Use a private test
+repository so the command cannot succeed with anonymous access:
 
 ```sh
-printf 'protocol=https\nhost=github.com\npath=luxass/infra.git\n\n' | git credential fill
+env GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false git \
+  -c credential.helper= \
+  -c 'credential.https://github.com.helper=github-app --app-id 123456 --private-key ~/.config/github-app/key.pem' \
+  -c credential.https://github.com.useHttpPath=true \
+  ls-remote https://github.com/OWNER/PRIVATE-REPO.git
 ```
 
-A working setup prints `username=x-access-token` and a password that starts with `ghs_`.
-Run it in a terminal you trust; the output contains the token.
+This command uses only the App helper and does not prompt for credentials. On
+success, Git lists the repository's branches and tags without printing the token
+or changing the repository. The configuration applies only to this command.
 
 ## How Git talks to the helper
 
@@ -142,7 +159,11 @@ The bot user ID comes from `https://api.github.com/users/your-app%5Bbot%5D`.
 - The private key is the long-lived secret. Anyone who can read it can mint tokens for
   every repository the app is installed on. Keep it at mode `0600` and rotate it in the
   app's settings if it leaks.
-- Cached tokens live in mode `0600` files in a mode `0700` directory.
+- The helper creates cache files with mode `0600` and cache directories with mode `0700`.
+  If you set `--cache-dir`, use a dedicated directory under a path you control.
+  The helper leaves existing permissions unchanged and skips a cache directory
+  that is a symlink or grants access to other users. If it cannot write to the
+  cache, it still uses the token it got from GitHub.
 - The helper never prints tokens or keys in errors.
 
 ## Release

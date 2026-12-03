@@ -20,15 +20,21 @@ func handleGitCredential(ctx context.Context, action string, settings config.Set
 		return nil
 	}
 
-	scope, ok := githubapp.ParseRepositoryScope(request.Path)
-	if !ok {
-		if settings.Owner == "" {
+	scope := githubapp.Scope{Owner: settings.Owner}
+	if request.HasPath {
+		var ok bool
+		scope, ok = githubapp.ParseRepositoryScope(request.Path)
+		if !ok {
 			if action == "get" {
-				fmt.Fprintf(stderr, "%s: Git sent no repository path; set credential.useHttpPath=true or pass --owner\n", helperName)
+				fmt.Fprintf(stderr, "%s: Git sent an invalid repository path; expected owner/repository\n", helperName)
 			}
 			return nil
 		}
-		scope = githubapp.Scope{Owner: settings.Owner}
+	} else if settings.Owner == "" {
+		if action == "get" {
+			fmt.Fprintf(stderr, "%s: Git sent no repository path; set credential.useHttpPath=true or pass --owner\n", helperName)
+		}
+		return nil
 	}
 	if action == "erase" {
 		return tokens.Forget(scope)

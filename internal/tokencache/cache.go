@@ -26,6 +26,9 @@ type Cache struct {
 
 // New uses dir for cached tokens. Save creates the directory if needed.
 func New(dir string) Cache {
+	if dir != "" {
+		dir = filepath.Clean(dir)
+	}
 	return Cache{dir: dir}
 }
 
@@ -34,10 +37,30 @@ func (cache Cache) pathFor(key string) string {
 	return filepath.Join(cache.dir, hex.EncodeToString(digest[:])+".json")
 }
 
-// Load returns a token only if it expires more than five minutes after now.
-// A missing, unreadable, or stale entry is a cache miss, never an error.
+// checkPrivateDirectory rejects symlinks and directories with group or other access.
+func (cache Cache) checkPrivateDirectory() error {
+	info, err := os.Lstat(cache.dir)
+	if err != nil {
+		return fmt.Errorf("token cache directory could not be inspected: %w", err)
+	}
+	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
+		return errors.New("token cache needs a directory with no group or other permissions")
+	}
+	return nil
+}
+
+// Load returns a private token only if it expires more than five minutes after now.
+// A missing, unsafe, unreadable, or stale entry is a cache miss, never an error.
 func (cache Cache) Load(key string, now time.Time) (githubapp.InstallationToken, bool) {
-	data, err := os.ReadFile(cache.pathFor(key))
+	if err := cache.checkPrivateDirectory(); err != nil {
+		return githubapp.InstallationToken{}, false
+	}
+	path := cache.pathFor(key)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		return githubapp.InstallationToken{}, false
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return githubapp.InstallationToken{}, false
 	}
@@ -51,14 +74,14 @@ func (cache Cache) Load(key string, now time.Time) (githubapp.InstallationToken,
 	return token, true
 }
 
-// Save writes the token to a mode 0600 file in a mode 0700 directory. The file is replaced
-// in one rename, so a parallel reader never sees half a token.
+// Save writes a private token file and replaces it with one rename.
+// It creates missing directories with mode 0700 and leaves existing modes unchanged.
 func (cache Cache) Save(key string, token githubapp.InstallationToken) error {
 	if err := os.MkdirAll(cache.dir, 0o700); err != nil {
 		return fmt.Errorf("token cache directory could not be created: %w", err)
 	}
-	if err := os.Chmod(cache.dir, 0o700); err != nil {
-		return fmt.Errorf("token cache directory could not be made private: %w", err)
+	if err := cache.checkPrivateDirectory(); err != nil {
+		return err
 	}
 	data, err := json.Marshal(token)
 	if err != nil {
@@ -82,8 +105,11 @@ func (cache Cache) Save(key string, token githubapp.InstallationToken) error {
 	return nil
 }
 
-// Remove forgets the token for the key. A missing entry is not an error.
+// Remove forgets the token for the key. It leaves unused directories alone.
 func (cache Cache) Remove(key string) error {
+	if err := cache.checkPrivateDirectory(); err != nil {
+		return nil
+	}
 	err := os.Remove(cache.pathFor(key))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("token cache entry could not be removed: %w", err)

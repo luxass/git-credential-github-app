@@ -80,7 +80,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "get", "erase":
 		err = handleGitCredential(ctx, invocation.Action, settings, tokens, stdin, stdout, stderr)
 	case "store":
-		// Git hands back the credential it just used. The token is already cached.
+		// The helper does not cache credentials supplied by Git.
 		_, err = io.Copy(io.Discard, stdin)
 	case "token":
 		var token string
