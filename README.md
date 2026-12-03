@@ -5,7 +5,8 @@ credentials for GitHub, it mints a short-lived installation token, scoped to the
 one repository Git is talking to.
 
 No personal access token, no SSH key, no bot account. The machine holds the app's
-private key; tokens expire after an hour and are cached until shortly before then.
+private key. Tokens expire after an hour. If the cache is available, the helper
+reuses them until shortly before they expire.
 
 ## How it works
 
@@ -158,7 +159,11 @@ The bot user ID comes from `https://api.github.com/users/your-app%5Bbot%5D`.
 - The private key is the long-lived secret. Anyone who can read it can mint tokens for
   every repository the app is installed on. Keep it at mode `0600` and rotate it in the
   app's settings if it leaks.
-- Cached tokens live in mode `0600` files in a mode `0700` directory.
+- The helper creates cache files with mode `0600` and cache directories with mode `0700`.
+  If you set `--cache-dir`, use a dedicated directory under a path you control.
+  The helper leaves existing permissions unchanged and skips a cache directory
+  that is a symlink or grants access to other users. If it cannot write to the
+  cache, it still uses the token it got from GitHub.
 - The helper never prints tokens or keys in errors.
 
 ## Release

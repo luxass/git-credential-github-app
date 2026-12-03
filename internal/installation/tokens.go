@@ -50,9 +50,8 @@ func (tokens Tokens) Get(ctx context.Context, scope githubapp.Scope) (githubapp.
 	if err != nil {
 		return githubapp.InstallationToken{}, err
 	}
-	if err := tokens.cache.Save(cacheKey, token); err != nil {
-		return githubapp.InstallationToken{}, err
-	}
+	// A cache failure must not discard a token that GitHub has already issued.
+	_ = tokens.cache.Save(cacheKey, token)
 	return token, nil
 }
 

@@ -82,7 +82,7 @@ func runHelperForTest(t *testing.T, args []string, input string) (string, string
 func TestGetUsesRepositoryScopeEvenWithOwnerFallback(t *testing.T) {
 	api := newFakeGitHubAPI(t)
 	keyPath := writeTestPrivateKey(t)
-	args := []string{"--app-id", "123", "--private-key", keyPath, "--api-url", api.server.URL, "--cache-dir", t.TempDir(), "--owner", "other-owner"}
+	args := []string{"--app-id", "123", "--private-key", keyPath, "--api-url", api.server.URL, "--cache-dir", filepath.Join(t.TempDir(), "cache"), "--owner", "other-owner"}
 	input := "protocol=https\nhost=github.com\npath=luxass/infra.git\n\n"
 
 	stdout, stderr, code := runHelperForTest(t, append(args, "get"), input)
@@ -111,10 +111,32 @@ func TestGetUsesRepositoryScopeEvenWithOwnerFallback(t *testing.T) {
 	}
 }
 
+func TestGetUsesMintedTokenWhenCacheCannotBeWritten(t *testing.T) {
+	api := newFakeGitHubAPI(t)
+	keyPath := writeTestPrivateKey(t)
+	cacheDir := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(cacheDir, []byte("leave me alone"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--app-id", "123", "--private-key", keyPath, "--api-url", api.server.URL, "--cache-dir", cacheDir, "get"}
+	const request = "protocol=https\nhost=github.com\npath=luxass/infra.git\n\n"
+
+	for _, want := range []string{"password=ghs_test1\n", "password=ghs_test2\n"} {
+		stdout, stderr, code := runHelperForTest(t, args, request)
+		if code != 0 || stderr != "" || !strings.Contains(stdout, want) {
+			t.Fatalf("get should return a new token without a cache: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+		}
+	}
+	data, err := os.ReadFile(cacheDir)
+	if err != nil || string(data) != "leave me alone" {
+		t.Fatalf("file at the cache path changed: data=%q, err=%v", data, err)
+	}
+}
+
 func TestGitCredentialOwnerFallbackRequiresMissingPath(t *testing.T) {
 	api := newFakeGitHubAPI(t)
 	keyPath := writeTestPrivateKey(t)
-	args := []string{"--app-id", "123", "--private-key", keyPath, "--api-url", api.server.URL, "--cache-dir", t.TempDir(), "--owner", "luxass"}
+	args := []string{"--app-id", "123", "--private-key", keyPath, "--api-url", api.server.URL, "--cache-dir", filepath.Join(t.TempDir(), "cache"), "--owner", "luxass"}
 	const request = "protocol=https\nhost=github.com\n"
 
 	invalidPaths := []string{"path=\n", "path=infra\n", "path=luxass/infra/extra\n", "path=luxass/..\n"}
