@@ -55,7 +55,8 @@ your regular helpers unchanged.
 
 `useHttpPath` makes Git send the repository path so the helper can request a token
 for that repository. If Git sends no path and you set `--owner`, the helper requests
-a token for every repository the installation reaches.
+a token for every repository the installation reaches. The helper declines an
+invalid path even if you set `--owner`.
 
 Remotes must use HTTPS. If an `url."git@github.com:".insteadOf` rule rewrites the URL,
 Git bypasses the helper.
