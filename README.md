@@ -62,6 +62,21 @@ invalid path even if you set `--owner`.
 Remotes must use HTTPS. If an `url."git@github.com:".insteadOf` rule rewrites the URL,
 Git bypasses the helper.
 
+### Generate the Git configuration
+
+`setup` prints the block for `github.com` with your App ID and an absolute key path.
+It does not read the key, contact GitHub, or change any files:
+
+```sh
+git-credential-github-app setup --app-id 123456 --private-key ~/.config/github-app/key.pem
+```
+
+To apply it, run the same command with `--write --local` from an existing checkout.
+This adds a configuration include to that repository, not to your global configuration.
+If the repository already configures credential helpers or `useHttpPath`, `setup`
+leaves it alone. Run `setup` without `--write` and review the block instead.
+A local setup applies to the checkout after clone, not to the initial clone.
+
 ## Check the setup
 
 Replace the App ID, key path, and URL with your own values. Use a private test

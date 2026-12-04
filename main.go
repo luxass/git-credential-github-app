@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/luxass/git-credential-github-app/internal/config"
+	"github.com/luxass/git-credential-github-app/internal/gitsetup"
 	"github.com/luxass/git-credential-github-app/internal/installation"
 	"github.com/luxass/git-credential-github-app/internal/tokenexec"
 )
@@ -22,6 +23,7 @@ var version = "dev"
 const helperUsage = `Usage: git-credential-github-app [options] <action> [options]
 
 Actions:
+  setup     Print Git configuration for github.com; add --write --local to install it
   get       Answer Git with an installation token (Git runs this)
   store     Accept a credential from Git; does nothing
   erase     Forget the cached token for a rejected credential (Git runs this)
@@ -43,6 +45,7 @@ Options:
 
 Git setup:
   [credential "https://github.com"]
+    helper =
     helper = github-app --app-id 123456 --private-key ~/.config/github-app/key.pem
     useHttpPath = true
 `
@@ -77,6 +80,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	switch invocation.Action {
+	case "setup":
+		err = setupGitCredential(ctx, settings, invocation.WriteSetup, stdout)
 	case "get", "erase":
 		err = handleGitCredential(ctx, invocation.Action, settings, tokens, stdin, stdout, stderr)
 	case "store":
@@ -105,4 +110,23 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+func setupGitCredential(ctx context.Context, settings config.Settings, write bool, stdout io.Writer) error {
+	if err := settings.ValidateAppCredentials(); err != nil {
+		return err
+	}
+	block, err := gitsetup.CredentialConfig(settings.AppID, settings.PrivateKeyPath)
+	if err != nil {
+		return err
+	}
+	if write {
+		if err := gitsetup.WriteLocal(ctx, block); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(stdout, "Configured the GitHub App helper for this repository.")
+		return err
+	}
+	_, err = io.WriteString(stdout, block)
+	return err
 }
