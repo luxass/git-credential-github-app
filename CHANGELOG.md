@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0](https://github.com/luxass/git-credential-github-app/compare/v0.1.1...v0.2.0) (2026-12-04)
+
+
+### Features
+
+* **setup:** generate Git credential configuration ([ae2da2e](https://github.com/luxass/git-credential-github-app/commit/ae2da2eab0156d6e9c55c78d8fb0f5387eae380e))
+* **setup:** generate Git credential configuration ([8b3673b](https://github.com/luxass/git-credential-github-app/commit/8b3673b1977cecb27bb55f93419d7f5e46920769))
+
 ## [0.1.1](https://github.com/luxass/git-credential-github-app/compare/v0.1.0...v0.1.1) (2026-12-03)
 
 
