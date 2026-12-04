@@ -34,11 +34,12 @@ type Settings struct {
 	Repository string
 }
 
-// Invocation describes the selected action and, for exec, the command after --.
+// Invocation describes the selected action, including its action-specific arguments.
 type Invocation struct {
-	Settings Settings
-	Action   string
-	Command  []string
+	Settings   Settings
+	Action     string
+	Command    []string
+	WriteSetup bool // setup explicitly opted into a repository-local write.
 }
 
 // Permissions maps GitHub App permission names to read, write, or admin.
@@ -89,6 +90,9 @@ func Parse(commandName string, args []string) (Invocation, error) {
 	flags.StringVar(&settings.Owner, "owner", "", "")
 	flags.StringVar(&settings.Repository, "repo", "", "")
 	flags.Var(settings.Permissions, "permission", "")
+	var setupWrite, setupLocal bool
+	flags.BoolVar(&setupWrite, "write", false, "")
+	flags.BoolVar(&setupLocal, "local", false, "")
 
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -133,6 +137,32 @@ func Parse(commandName string, args []string) (Invocation, error) {
 		settings.PrivateKeyPath = os.Getenv("GITHUB_APP_PRIVATE_KEY_PATH")
 	}
 	settings.PrivateKeyPath = expandHomeDirectory(settings.PrivateKeyPath)
+	if action == "setup" {
+		var unsupportedFlag string
+		flags.Visit(func(option *flag.Flag) {
+			switch option.Name {
+			case "app-id", "private-key", "write", "local":
+			default:
+				if unsupportedFlag == "" {
+					unsupportedFlag = option.Name
+				}
+			}
+		})
+		if unsupportedFlag != "" {
+			return Invocation{}, fmt.Errorf("setup does not accept --%s", unsupportedFlag)
+		}
+		if setupWrite != setupLocal {
+			return Invocation{}, errors.New("setup requires --write and --local together")
+		}
+		return Invocation{Settings: settings, Action: action, WriteSetup: setupWrite}, nil
+	}
+	var hasSetupFlags bool
+	flags.Visit(func(option *flag.Flag) {
+		hasSetupFlags = hasSetupFlags || option.Name == "write" || option.Name == "local"
+	})
+	if hasSetupFlags {
+		return Invocation{}, errors.New("--write and --local are only for setup")
+	}
 	settings.Host = strings.ToLower(settings.Host)
 	settings.APIURL = strings.TrimRight(settings.APIURL, "/")
 	if settings.CacheDir == "" {
