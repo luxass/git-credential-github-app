@@ -65,17 +65,136 @@ func TestSetupWritesOnlyLocalGitConfig(t *testing.T) {
 }
 
 func TestSetupRefusesExistingLocalCredentialSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		additional string
+		include    string
+		worktree   bool
+	}{
+		{name: "generic helper", additional: "[credential]\n\thelper = existing-helper\n"},
+		{name: "quoted helper with mixed-case keys", additional: "[CrEdEnTiAl \"https://github.com\"]\n\tHeLpEr = \"existing-helper\" # keep\n"},
+		{name: "repository-specific useHttpPath", additional: "[credential \"https://github.com/owner/repo.git\"]\n\tuseHttpPath = false\n"},
+		{name: "include", additional: "[include]\n\tpath = existing.inc\n", include: "[credential]\n\thelper = existing-helper\n"},
+		{name: "matching conditional include", additional: "[includeIf \"gitdir:**/.git\"]\n\tpath = existing.inc\n", include: "[credential]\n\thelper = existing-helper\n"},
+		{name: "current worktree config", worktree: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := initSetupTestRepository(t)
+			gitDir := filepath.Join(repo, ".git")
+			configPath := filepath.Join(gitDir, "config")
+			if tc.worktree {
+				runSetupTestGit(t, "config", "--local", "extensions.worktreeConfig", "true")
+				runSetupTestGit(t, "config", "--worktree", "credential.helper", "existing-helper")
+			}
+			before := readSetupTestFile(t, configPath) + tc.additional
+			if err := os.WriteFile(configPath, []byte(before), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.include != "" {
+				if err := os.WriteFile(filepath.Join(gitDir, "existing.inc"), []byte(tc.include), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			status, _, stderr := runSetupTestCommand("setup", "--app-id", "123456", "--private-key", "key.pem", "--write", "--local")
+			if status == 0 || !strings.Contains(stderr, "repository already configures credential helpers") {
+				t.Fatalf("expected a config conflict, got status %d: %s", status, stderr)
+			}
+			if after := readSetupTestFile(t, configPath); after != before {
+				t.Fatal("setup changed Git configuration despite a conflict")
+			}
+			if _, err := os.Stat(filepath.Join(gitDir, "github-app-credentials.inc")); !os.IsNotExist(err) {
+				t.Fatalf("expected no new include file, stat error: %v", err)
+			}
+		})
+	}
+}
+
+func TestSetupSelectsAppHelperOnlyForGitHubHTTPS(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config string
+	}{
+		{name: "generic helper"},
+		{name: "GitHub helper", config: "[credential \"https://github.com\"]\n\thelper = existing-helper\n\tuseHttpPath = false\n"},
+		{name: "exact repository helper", config: "[credential \"https://github.com/owner/repo.git\"]\n\thelper = existing-helper\n\tuseHttpPath = false\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initSetupTestRepository(t)
+			t.Setenv("GIT_TERMINAL_PROMPT", "0")
+			t.Setenv("GIT_ASKPASS", "false")
+			binDir := t.TempDir()
+			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			for name, script := range map[string]string{
+				"existing-helper": `printf 'username=existing-helper\npassword=dummy\n'`,
+				"github-app": `while IFS= read -r line && [ -n "$line" ]; do
+  if [ "$line" = 'path=owner/repo.git' ]; then
+    printf 'username=app-with-path\npassword=dummy\n'
+    exit 0
+  fi
+done
+printf 'username=app-without-path\npassword=dummy\n'`,
+			} {
+				if err := os.WriteFile(filepath.Join(binDir, "git-credential-"+name), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			globalConfig := "[credential]\n\thelper = existing-helper\n" + tc.config
+			if err := os.WriteFile(os.Getenv("GIT_CONFIG_GLOBAL"), []byte(globalConfig), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			status, _, stderr := runSetupTestCommand("setup", "--app-id", "123456", "--private-key", "key.pem", "--write", "--local")
+			if status != 0 {
+				t.Fatalf("setup failed: %s", stderr)
+			}
+
+			for _, request := range []struct{ protocol, host, user string }{
+				{protocol: "https", host: "github.com", user: "app-with-path"},
+				{protocol: "http", host: "github.com", user: "existing-helper"},
+				{protocol: "https", host: "gitlab.com", user: "existing-helper"},
+			} {
+				command := exec.Command("git", "credential", "fill")
+				command.Stdin = strings.NewReader("protocol=" + request.protocol + "\nhost=" + request.host + "\npath=owner/repo.git\n\n")
+				out, err := command.CombinedOutput()
+				if err != nil || !strings.Contains(string(out), "\nusername="+request.user+"\n") {
+					t.Errorf("git credential fill for %s://%s: expected user %s, got %q (%v)", request.protocol, request.host, request.user, out, err)
+				}
+			}
+		})
+	}
+}
+
+func TestSetupLeavesUnmatchedConditionalIncludeInPlace(t *testing.T) {
 	repo := initSetupTestRepository(t)
-	runSetupTestGit(t, "config", "--local", "--add", "credential.helper", "existing-helper")
-	configPath := filepath.Join(repo, ".git", "config")
-	before := readSetupTestFile(t, configPath)
+	gitDir := filepath.Join(repo, ".git")
+	if err := os.WriteFile(filepath.Join(gitDir, "other-checkout.inc"), []byte("[credential]\n\thelper = existing-helper\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const includeKey = "includeIf.gitdir:/not-the-current-checkout/.path"
+	runSetupTestGit(t, "config", "--local", "--add", includeKey, "other-checkout.inc")
 
 	status, _, stderr := runSetupTestCommand("setup", "--app-id", "123456", "--private-key", "key.pem", "--write", "--local")
-	if status == 0 || !strings.Contains(stderr, "repository already configures credential helpers") {
-		t.Fatalf("expected a config conflict, got status %d: %s", status, stderr)
+	if status != 0 {
+		t.Fatalf("setup failed: %s", stderr)
+	}
+	if got := runSetupTestGit(t, "config", "--local", "--get-all", includeKey); got != "other-checkout.inc\n" {
+		t.Fatalf("conditional include = %q, want other-checkout.inc", got)
+	}
+}
+
+func TestSetupRepeatDoesNotChangeGitConfig(t *testing.T) {
+	repo := initSetupTestRepository(t)
+	args := []string{"setup", "--app-id", "123456", "--private-key", "key.pem", "--write", "--local"}
+	if status, _, stderr := runSetupTestCommand(args...); status != 0 {
+		t.Fatalf("setup failed: %s", stderr)
+	}
+	configPath := filepath.Join(repo, ".git", "config")
+	before := readSetupTestFile(t, configPath)
+	if status, _, stderr := runSetupTestCommand(args...); status == 0 {
+		t.Fatalf("expected repeat setup to refuse existing settings, got status %d: %s", status, stderr)
 	}
 	if after := readSetupTestFile(t, configPath); after != before {
-		t.Fatal("setup changed Git configuration despite a conflict")
+		t.Fatal("repeat setup changed Git configuration")
 	}
 }
 
